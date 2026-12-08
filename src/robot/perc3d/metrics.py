@@ -24,8 +24,29 @@ def depth_metrics(pred, gt, median_scaling=True, min_depth=MIN_DEPTH, max_depth=
     scale (1.0 when median_scaling is False) and pixels (number of valid pixels).
     Raises ValueError for shape mismatch, no valid pixel, or non-finite pred on a valid pixel.
     """
-    # TODO 3: write your code here (see README).
-    raise NotImplementedError("TODO 3")
+    pred, gt = np.asarray(pred, dtype=float), np.asarray(gt, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError("prediction and ground truth must have the same shape")
+    valid = valid_mask(gt, min_depth, max_depth)
+    p, g = pred[valid], gt[valid]
+    if not len(g) or not np.isfinite(p).all():
+        raise ValueError("depth metrics require valid ground truth and finite predictions")
+
+    p = np.maximum(p, min_depth)
+    scale = float(np.median(g) / np.median(p)) if median_scaling else 1.0
+    p = np.clip(scale * p, min_depth, max_depth)
+    error = p - g
+    ratio = np.maximum(p / g, g / p)
+    return {
+        "abs_rel": float(np.mean(np.abs(error) / g)),
+        "sq_rel": float(np.mean(error ** 2 / g)),
+        "rmse": float(np.sqrt(np.mean(error ** 2))),
+        "delta1": float(np.mean(ratio < 1.25)),
+        "delta2": float(np.mean(ratio < 1.25 ** 2)),
+        "delta3": float(np.mean(ratio < 1.25 ** 3)),
+        "scale": scale,
+        "pixels": int(g.size),
+    }
 
 
 def fit_scale_shift(pred, gt, space="depth", min_depth=MIN_DEPTH, max_depth=MAX_DEPTH):
@@ -39,8 +60,29 @@ def fit_scale_shift(pred, gt, space="depth", min_depth=MIN_DEPTH, max_depth=MAX_
     Returns (aligned, s, t). If pred is constant on valid pixels, s = 1 and t = mean(target - pred).
     Raises ValueError for an unknown space or no valid pixel.
     """
-    # TODO 4: write your code here (see README).
-    raise NotImplementedError("TODO 4")
+    if space not in ("depth", "disparity"):
+        raise ValueError("space must be 'depth' or 'disparity'")
+    pred, gt = np.asarray(pred, dtype=float), np.asarray(gt, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError("prediction and ground truth must have the same shape")
+    valid = valid_mask(gt, min_depth, max_depth)
+    source, target = pred[valid], gt[valid]
+    if not len(target) or not np.isfinite(source).all():
+        raise ValueError("alignment requires valid ground truth and finite predictions")
+    if space == "disparity":
+        target = 1 / target
+
+    if np.all(source == source[0]):
+        scale = 1.0
+        shift = float(np.mean(target - source))
+    else:
+        centered = source - source.mean()
+        scale = float(centered @ (target - target.mean()) / (centered @ centered))
+        shift = float(target.mean() - scale * source.mean())
+    aligned = scale * pred + shift
+    if space == "disparity":
+        return 1 / np.clip(aligned, 1 / max_depth, 1 / min_depth), scale, shift
+    return np.clip(aligned, min_depth, max_depth), scale, shift
 
 
 def evaluate_all(pred, gt, kind):
@@ -73,5 +115,17 @@ def xyz_error(pred, gt, K, min_depth=MIN_DEPTH, max_depth=MAX_DEPTH):
     finite. Returns {"xyz_median_m", "xyz_p95_m", "pixels"}; raises ValueError for a shape
     mismatch or when no pixel can be scored.
     """
-    # TODO 8: write your code here (see README).
-    raise NotImplementedError("TODO 8")
+    pred, gt = np.asarray(pred, dtype=float), np.asarray(gt, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError("prediction and ground truth must have the same shape")
+    v, u = np.nonzero(valid_mask(gt, min_depth, max_depth) & np.isfinite(pred))
+    if not len(v):
+        raise ValueError("no valid pixels for XYZ error")
+    x = (u - K[0, 2]) / K[0, 0]
+    y = (v - K[1, 2]) / K[1, 1]
+    error = np.abs(pred[v, u] - gt[v, u]) * np.sqrt(1 + x ** 2 + y ** 2)
+    return {
+        "xyz_median_m": float(np.median(error)),
+        "xyz_p95_m": float(np.percentile(error, 95)),
+        "pixels": int(error.size),
+    }
